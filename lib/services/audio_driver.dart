@@ -510,6 +510,39 @@ class MediaKitAudioDriver implements AudioDriver {
           await _releaseFocus();
           _epoch = epoch;
           if (localUri.scheme == 'http') {
+            // Diagnostic: prove whether Dart can reach the loopback listener
+            // before mpv connects. Root path returns 404 without upstream I/O.
+            try {
+              final probeClient = HttpClient();
+              probeClient.connectionTimeout = const Duration(seconds: 2);
+              final probe = await probeClient.openUrl(
+                'HEAD',
+                Uri(
+                  scheme: 'http',
+                  host: localUri.host,
+                  port: localUri.port,
+                  path: '/',
+                ),
+              );
+              final status = probe.statusCode;
+              await probe.drain<void>().timeout(const Duration(seconds: 2));
+              probeClient.close(force: true);
+              AppLog.instance.write(
+                AppLogLevel.info,
+                'audio',
+                'Loopback probe before mpv open',
+                data: {'uri': localUri.toString(), 'status': status},
+              );
+            } catch (error, stack) {
+              AppLog.instance.write(
+                AppLogLevel.error,
+                'audio',
+                'Loopback probe before mpv open failed',
+                data: {'uri': localUri.toString()},
+                error: error,
+                stackTrace: stack,
+              );
+            }
             // The local cache owns upstream timeouts/retries. mpv's default
             // five-second timeout must not abort buffering before it finishes.
             await (player.platform as NativePlayer).setProperty(
