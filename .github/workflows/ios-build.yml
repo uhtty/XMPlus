@@ -62,9 +62,11 @@ jobs:
           python3 tool/make_ios_icons.py assets/branding/xmplus.png
 
       - name: Build iOS (unsigned)
+        env:
+          CODE_SIGNING_ALLOWED: "NO"
         run: |
           flutter pub get
-          flutter build ios --release --no-codesign
+          flutter build ios --release --no-codesign --verbose
 
       - name: Package IPA
         run: |
