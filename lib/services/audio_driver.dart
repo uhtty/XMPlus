@@ -515,7 +515,7 @@ class MediaKitAudioDriver implements AudioDriver {
             try {
               final probeClient = HttpClient();
               probeClient.connectionTimeout = const Duration(seconds: 2);
-              final probe = await probeClient.openUrl(
+              final probeRequest = await probeClient.openUrl(
                 'HEAD',
                 Uri(
                   scheme: 'http',
@@ -524,8 +524,10 @@ class MediaKitAudioDriver implements AudioDriver {
                   path: '/',
                 ),
               );
-              final status = probe.statusCode;
-              await probe.drain<void>().timeout(const Duration(seconds: 2));
+              final probeResponse =
+                  await probeRequest.close().timeout(const Duration(seconds: 2));
+              final status = probeResponse.statusCode;
+              await probeResponse.drain<void>().timeout(const Duration(seconds: 2));
               probeClient.close(force: true);
               AppLog.instance.write(
                 AppLogLevel.info,
