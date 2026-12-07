@@ -2171,7 +2171,7 @@ class PlayerService {
     return null;
   }
 
-  Future<AudioProxy> _playbackProxy() {
+  Future<AudioProxy> _playbackProxy() async {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._playbackProxy",
     );
@@ -2182,7 +2182,7 @@ class PlayerService {
       // iOS invalidates process sockets across suspension; rebind if dead so
       // the freshly mounted URL points at a live listener.
       await ready.ensureListening();
-      return Future.value(ready);
+      return ready;
     }
     // Cancelled admissions can still finish alongside a newer preparation.
     // Keep one owner for their shared listener, including during shutdown.
