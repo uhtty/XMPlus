@@ -530,7 +530,7 @@ class MediaKitAudioDriver implements AudioDriver {
               await probeResponse.drain<void>().timeout(const Duration(seconds: 2));
               probeClient.close(force: true);
               AppLog.instance.write(
-                AppLogLevel.info,
+                AppLogLevel.warning,
                 'audio',
                 'Loopback probe before mpv open',
                 data: {'uri': localUri.toString(), 'status': status},
