@@ -2178,7 +2178,12 @@ class PlayerService {
 
     if (_closed) throw const DownloadStopped();
     final ready = _proxy;
-    if (ready != null) return Future.value(ready);
+    if (ready != null) {
+      // iOS invalidates process sockets across suspension; rebind if dead so
+      // the freshly mounted URL points at a live listener.
+      await ready.ensureListening();
+      return Future.value(ready);
+    }
     // Cancelled admissions can still finish alongside a newer preparation.
     // Keep one owner for their shared listener, including during shutdown.
     return _proxyOpening ??= () async {
