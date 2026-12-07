@@ -955,7 +955,7 @@ class AlbumCache extends ChangeNotifier {
     final addresses = await InternetAddress.lookup(uri.host)
         .timeout(const Duration(seconds: 10));
     AppLog.instance.write(
-      AppLogLevel.warning,
+      AppLogLevel.info,
       'album_cache',
       'Cover address lookup',
       data: {
