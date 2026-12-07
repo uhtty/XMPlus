@@ -1433,7 +1433,7 @@ class MediaProcessor {
     final addresses = await InternetAddress.lookup(uri.host)
         .timeout(const Duration(seconds: 10));
     AppLog.instance.write(
-      AppLogLevel.warning,
+      AppLogLevel.info,
       'media',
       'Cover address lookup',
       data: {
