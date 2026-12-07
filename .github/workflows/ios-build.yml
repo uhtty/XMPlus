@@ -1,0 +1,98 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    branches: [ios-build]
+    paths:
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter 3.47.9
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: 'stable'
+          cache: false
+
+      - name: Generate iOS platform scaffold
+        run: |
+          flutter --version
+          flutter create --platforms=ios --org com.xmplusplayer --project-name xmly_flutter .
+
+      - name: Patch Info.plist (display name, background audio, ATS)
+        run: |
+          python3 - <<'PYEOF'
+          import plistlib, pathlib
+          p = pathlib.Path('ios/Runner/Info.plist')
+          with p.open('rb') as f:
+              d = plistlib.load(f)
+          d['CFBundleDisplayName'] = 'XMPlus'
+          d['UIBackgroundModes'] = ['audio']
+          d['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True}
+          d['ITSAppUsesNonExemptEncryption'] = False
+          with p.open('wb') as f:
+              plistlib.dump(d, f)
+          PYEOF
+
+      - name: Disable Sentry symbol upload (no auth token on CI)
+        run: |
+          python3 - <<'PYEOF'
+          import re, pathlib
+          p = pathlib.Path('pubspec.yaml')
+          s = p.read_text()
+          s = re.sub(r'^sentry:\n(?:  .*\n)+', '', s, flags=re.M)
+          s = re.sub(r'^  sentry_dart_plugin: .*\n', '', s, flags=re.M)
+          p.write_text(s)
+          PYEOF
+
+      - name: Generate app icon set
+        run: |
+          pip3 install --quiet Pillow
+          python3 tool/make_ios_icons.py assets/branding/xmplus.png
+
+      - name: Build iOS (unsigned)
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/ios/Release-iphoneos/Runner.app Payload/Runner.app
+          zip -qry XMPlus-1.2.6-ios-unsigned.ipa Payload
+          shasum -a 256 XMPlus-1.2.6-ios-unsigned.ipa > XMPlus-1.2.6-ios-unsigned.ipa.sha256
+          cat XMPlus-1.2.6-ios-unsigned.ipa.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XMPlus-1.2.6-ios-unsigned
+          path: |
+            XMPlus-1.2.6-ios-unsigned.ipa
+            XMPlus-1.2.6-ios-unsigned.ipa.sha256
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.2.6-ios -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload v1.2.6-ios -R "$GITHUB_REPOSITORY" --clobber \
+              XMPlus-1.2.6-ios-unsigned.ipa XMPlus-1.2.6-ios-unsigned.ipa.sha256
+          else
+            gh release create v1.2.6-ios -R "$GITHUB_REPOSITORY" \
+              XMPlus-1.2.6-ios-unsigned.ipa XMPlus-1.2.6-ios-unsigned.ipa.sha256 \
+              --title "XMPlus 1.2.6 iOS (unsigned)" \
+              --notes "未签名 IPA，可使用 Sideloadly / AltStore / eSign(爱思助手) 等工具自签安装。签名时请替换为自己的 Apple ID/证书与 Bundle Identifier。构建自 teikengstudio/XMPlus v1.2.6 (GPL-3.0)。"
+          fi
