@@ -17,6 +17,44 @@ import 'app_log.dart';
 import 'http_log_attempt.dart';
 import 'network_retry.dart';
 
+/// Mirrors the IPv6 rules in album_cache.dart: reject loopback/unspecified,
+/// IPv4-mapped private space, NAT64 prefixes, unique-local, link-local and
+/// multicast; allow global unicast (2000::/3) so carrier NAT64 AAAA answers
+/// keep working on iOS.
+bool _isNonPublicIpv6(List<int> b) {
+  bool isZero(int start, int end) {
+    for (var i = start; i < end; i++) {
+      if (b[i] != 0) return false;
+    }
+    return true;
+  }
+
+  if (isZero(0, 15) && (b[15] == 0 || b[15] == 1)) return true;
+  if (isZero(0, 10) && b[10] == 0xff && b[11] == 0xff) {
+    final v4 = b.sublist(12);
+    return v4[0] == 0 ||
+        v4[0] == 10 ||
+        v4[0] == 127 ||
+        v4[0] >= 224 ||
+        (v4[0] == 169 && v4[1] == 254) ||
+        (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
+        (v4[0] == 192 &&
+            (v4[1] == 168 ||
+                (v4[1] == 0 && (v4[2] == 0 || v4[2] == 2)))) ||
+        (v4[0] == 198 &&
+            (v4[1] == 18 ||
+                v4[1] == 19 ||
+                (v4[1] == 51 && v4[2] == 100))) ||
+        (v4[0] == 203 && v4[1] == 0 && v4[2] == 113) ||
+        (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127);
+  }
+  if (b[0] == 0x64 && b[1] == 0xff && b[2] == 0x9b && b[3] <= 1) return true;
+  if ((b[0] & 0xfe) == 0xfc) return true;
+  if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;
+  if (b[0] == 0xff) return true;
+  return false;
+}
+
 /// Invalid user-supplied media options retain their existing service code.
 class MediaInputException extends XmlyException {
   const MediaInputException(super.code, super.message);
@@ -1418,8 +1456,7 @@ class MediaProcessor {
                 (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113) ||
                 (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
           }
-          return (bytes[0] & 0xe0) !=
-              0x20; // Only global IPv6 unicast, never mapped IPv4.
+          return _isNonPublicIpv6(bytes);
         }))
       throw const FormatException('Non-public cover URL');
     return addresses;
