@@ -559,6 +559,15 @@ class MediaKitAudioDriver implements AudioDriver {
       "lib/services/audio_driver.dart::MediaKitAudioDriver._releaseFocus",
     );
 
+    if (Platform.isIOS) {
+      // Deactivating the AVAudioSession while screen-locked lets iOS suspend
+      // the process before the next track initializes its audio unit: the
+      // suspended app cannot reactivate the session, mpv fails with
+      // "Could not open/initialize audio device", and auto-advance stops.
+      // Keep the (speech) session active on iOS; interruption events still
+      // pause playback when another app takes audio focus.
+      return;
+    }
     await _session?.setActive(false);
   }
 
