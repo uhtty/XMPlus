@@ -1,4 +1,4 @@
-PLACEHOLDER_DELETE_MEname: Build unsigned iOS IPA
+name: Build unsigned iOS IPA
 
 on:
   push:
