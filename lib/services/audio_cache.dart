@@ -1736,13 +1736,29 @@ class AudioProxy {
       }),
     ).replaceAll('=', '');
     final proxy = AudioProxy._(server, token);
-    server.listen((request) {
-      AppLog.instance.trace(
-        "lib/services/audio_cache.dart::AudioProxy.start.closure#2",
-      );
+    server.listen(
+      (request) {
+        AppLog.instance.trace(
+          "lib/services/audio_cache.dart::AudioProxy.start.closure#2",
+        );
 
-      unawaited(proxy._serve(request));
-    });
+        unawaited(proxy._serve(request));
+      },
+      onError: (Object error, StackTrace stack) {
+        // A client aborting mid-request surfaces as an error on the server
+        // stream. Without an onError handler the subscription is cancelled,
+        // the loopback listener stops accepting, and every later playback
+        // attempt fails with ECONNREFUSED until the service restarts.
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'audio',
+          'AudioProxy listener error',
+          error: error,
+          stackTrace: stack,
+        );
+      },
+      cancelOnError: false,
+    );
     return proxy;
   }
 
