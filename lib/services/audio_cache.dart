@@ -1712,20 +1712,20 @@ class _AudioTransportFailure {
 
 /// Loopback-only, capability-token HTTP facade. No URL ever exposes a disk path.
 class AudioProxy {
-  final HttpServer _server;
+  HttpServer? _server;
+  int? _port;
   final String _token;
   final _mounts = <String, AudioCache>{};
   final _keys = <AudioCache, String>{};
   final _random = Random.secure();
   bool _closed = false;
-  AudioProxy._(this._server, this._token) {
+  AudioProxy._(this._token) {
     AppLog.instance.trace("lib/services/audio_cache.dart::AudioProxy._");
   }
 
   static Future<AudioProxy> start() async {
     AppLog.instance.trace("lib/services/audio_cache.dart::AudioProxy.start");
 
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final random = Random.secure();
     final token = base64UrlEncode(
       List<int>.generate(32, (_) {
@@ -1735,20 +1735,37 @@ class AudioProxy {
         return random.nextInt(256);
       }),
     ).replaceAll('=', '');
-    final proxy = AudioProxy._(server, token);
+    final proxy = AudioProxy._(token);
+    await proxy._listen();
+    unawaited(proxy._selfTest());
+    return proxy;
+  }
+
+  /// Binds the loopback listener. iOS invalidates process sockets while the
+  /// app is suspended, so after a background/foreground round-trip the
+  /// previous listener can be gone and every connect fails with ECONNREFUSED.
+  /// Each mount/open path calls [ensureListening] to rebind on demand.
+  Future<void> _listen() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server = server;
+    _port = server.port;
+    AppLog.instance.write(
+      AppLogLevel.warning,
+      'audio',
+      'AudioProxy listening',
+      data: {'port': _port},
+    );
     server.listen(
       (request) {
         AppLog.instance.trace(
-          "lib/services/audio_cache.dart::AudioProxy.start.closure#2",
+          "lib/services/audio_cache.dart::AudioProxy._listen.closure#1",
         );
 
-        unawaited(proxy._serve(request));
+        unawaited(_serve(request));
       },
       onError: (Object error, StackTrace stack) {
         // A client aborting mid-request surfaces as an error on the server
-        // stream. Without an onError handler the subscription is cancelled,
-        // the loopback listener stops accepting, and every later playback
-        // attempt fails with ECONNREFUSED until the service restarts.
+        // stream; keep serving instead of cancelling the subscription.
         AppLog.instance.write(
           AppLogLevel.warning,
           'audio',
@@ -1757,36 +1774,61 @@ class AudioProxy {
           stackTrace: stack,
         );
       },
+      onDone: () {
+        if (identical(_server, server)) _server = null;
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'audio',
+          'AudioProxy listener stopped',
+        );
+      },
       cancelOnError: false,
     );
-    unawaited(_selfTest(server.port, token));
-    return proxy;
+  }
+
+  bool get listening => _server != null;
+
+  Future<void> ensureListening() async {
+    if (listening) return;
+    AppLog.instance.write(
+      AppLogLevel.warning,
+      'audio',
+      'AudioProxy rebinding listener after loss',
+    );
+    await _listen();
   }
 
   /// Diagnose whether the process can reach its own loopback listener.
   /// Connects to an invalid mount path, so this never touches upstream hosts.
-  static Future<void> _selfTest(int port, String token) async {
+  Future<void> _selfTest() async {
     AppLog.instance.trace("lib/services/audio_cache.dart::AudioProxy._selfTest");
+    final port = _port;
+    if (port == null) return;
     try {
       final client = HttpClient();
       client.connectionTimeout = const Duration(seconds: 3);
       final request = await client.openUrl(
         'GET',
-        Uri(scheme: 'http', host: '127.0.0.1', port: port, path: '/$token/selftest'),
+        Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: port,
+          path: '/$_token/selftest',
+        ),
       );
       final response = await request.close().timeout(const Duration(seconds: 3));
       final status = response.statusCode;
       await response.drain<void>().timeout(const Duration(seconds: 3));
       client.close(force: true);
       AppLog.instance.write(
-        AppLogLevel.info,
+        AppLogLevel.warning,
         'audio',
         'AudioProxy loopback self-test',
         data: {'port': port, 'status': status},
       );
     } catch (error, stack) {
       AppLog.instance.write(
-        AppLogLevel.error,
+        AppLogLevel.warning,
         'audio',
         'AudioProxy loopback self-test failed',
         data: {'port': port},
@@ -1816,7 +1858,7 @@ class AudioProxy {
     return Uri(
       scheme: 'http',
       host: '127.0.0.1',
-      port: _server.port,
+      port: _port!,
       path: '/$_token/$key',
     );
   }
@@ -2126,6 +2168,7 @@ class AudioProxy {
     _closed = true;
     _mounts.clear();
     _keys.clear();
-    await _server.close(force: true);
+    await _server?.close(force: true);
+    _server = null;
   }
 }
