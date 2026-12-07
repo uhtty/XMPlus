@@ -1759,7 +1759,40 @@ class AudioProxy {
       },
       cancelOnError: false,
     );
+    unawaited(_selfTest(server.port, token));
     return proxy;
+  }
+
+  /// Diagnose whether the process can reach its own loopback listener.
+  /// Connects to an invalid mount path, so this never touches upstream hosts.
+  static Future<void> _selfTest(int port, String token) async {
+    AppLog.instance.trace("lib/services/audio_cache.dart::AudioProxy._selfTest");
+    try {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 3);
+      final probe = await client.openUrl(
+        'GET',
+        Uri(scheme: 'http', host: '127.0.0.1', port: port, path: '/$token/selftest'),
+      );
+      final status = probe.statusCode;
+      await probe.drain<void>().timeout(const Duration(seconds: 3));
+      client.close(force: true);
+      AppLog.instance.write(
+        AppLogLevel.info,
+        'audio',
+        'AudioProxy loopback self-test',
+        data: {'port': port, 'status': status},
+      );
+    } catch (error, stack) {
+      AppLog.instance.write(
+        AppLogLevel.error,
+        'audio',
+        'AudioProxy loopback self-test failed',
+        data: {'port': port},
+        error: error,
+        stackTrace: stack,
+      );
+    }
   }
 
   Uri mount(AudioCache cache) {
