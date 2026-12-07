@@ -985,8 +985,11 @@ class AlbumCache extends ChangeNotifier {
                     (bytes[1] == 168 ||
                         (bytes[1] == 0 && (bytes[2] == 0 || bytes[2] == 2)))) ||
                 (bytes[0] == 198 &&
-                    (bytes[1] == 18 ||
-                        bytes[1] == 19 ||
+                    // 198.18.0.0/15 (benchmark range) is reused by local
+                    // VPN/proxy tools (Clash, Surge) as fake-ip for real
+                    // destinations; the OS routes those sockets through the
+                    // tunnel, so they must not be rejected here.
+                    (bytes[1] == 19 ||
                         (bytes[1] == 51 && bytes[2] == 100))) ||
                 (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113) ||
                 (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
