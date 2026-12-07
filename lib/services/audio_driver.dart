@@ -88,6 +88,7 @@ class MediaKitAudioDriver implements AudioDriver {
   int? _lastEpoch;
   double? _lastStartPosition;
   bool _deviceRecovering = false;
+  final _recoveredEpochs = <int>{};
   Future<void> _commands = Future<void>.value();
   late final _closeSteps = CloseSequence([
     () async {
@@ -252,6 +253,24 @@ class MediaKitAudioDriver implements AudioDriver {
   /// last source, so resuming from iOS suspension recovers without manual
   /// retry. Errors inside recovery surface through the normal path.
   Future<void> _recoverAudioDevice(Object cause, StackTrace? stack) async {
+    // One retry per open: without the session coming back, rebuilding in a
+    // tight loop only floods the log. Surface the error to the user instead.
+    if (_deviceRecovering || _recoveredEpochs.contains(_epoch)) {
+      AppLog.instance.write(
+        AppLogLevel.warning,
+        'audio',
+        'Audio device recovery skipped',
+        data: {'epoch': _epoch},
+      );
+      _emit(
+        error: '音频播放失败，请重试',
+        failure: cause,
+        stackTrace: stack,
+        failureRecorded: true,
+      );
+      return;
+    }
+    _recoveredEpochs.add(_epoch);
     _deviceRecovering = true;
     try {
       AppLog.instance.write(
@@ -268,38 +287,38 @@ class MediaKitAudioDriver implements AudioDriver {
           ? _player!.state.position.inMicroseconds / 1000000.0
           : (_lastStartPosition ?? 0);
       final wasPlaying = _playRequested;
-      final dead = _player;
-      _player = null;
-      if (dead != null) {
-        for (final subscription in _subscriptions) {
-          await subscription.cancel();
-        }
-        _subscriptions.clear();
+      // Rebuilds rarely help when the audio unit cannot initialize (e.g. a
+      // suspended app cannot reactivate its session). Retry the open on the
+      // existing player first, with backoff, before any destructive rebuild.
+      if (_player == null) {
+        _closed = false;
+        _opening = true;
         try {
-          await dead.dispose();
-        } catch (_) {
-          // Disposal of a broken native player is best-effort.
-        }
-      }
-      _closed = false;
-      _opening = true;
-      try {
-        final player = _create();
-        try {
-          await (player.platform as NativePlayer).setProperty(
-            'network-timeout',
-            '0',
+          final player = _create();
+          try {
+            await (player.platform as NativePlayer).setProperty(
+              'network-timeout',
+              '0',
+            );
+          } catch (_) {
+            // Property set is best-effort; open() re-applies it for http.
+          }
+          await player.open(
+            Media(resource, start: Duration(microseconds: (position * 1000000).round())),
+            play: false,
           );
-        } catch (_) {
-          // Property set is best-effort; open() re-applies it for http.
+          await player.setPitch(1.0);
+        } finally {
+          _opening = false;
+          _epoch = epoch;
         }
-        await player.open(
+      } else {
+        final existing = _player!;
+        await existing.stop();
+        await existing.open(
           Media(resource, start: Duration(microseconds: (position * 1000000).round())),
           play: false,
         );
-        await player.setPitch(1.0);
-      } finally {
-        _opening = false;
         _epoch = epoch;
       }
       if (wasPlaying) {
@@ -550,28 +569,13 @@ class MediaKitAudioDriver implements AudioDriver {
 
     final player = _player;
     if (player == null || !_canPlay(intent)) return;
-    if (Platform.isAndroid || Platform.isIOS) {
-      // iOS suspension deactivates the AVAudioSession; mpv's audiounit output
-      // then fails with "Could not open/initialize audio device". Reactivate
-      // before play so a resume from background can produce sound again.
+    if (Platform.isAndroid) {
       final session = await _audioSession();
       if (!_canPlay(intent)) return;
-      try {
-        final granted = await session.setActive(true);
-        if (!granted && Platform.isAndroid) {
-          await player.pause();
-          throw StateError('无法获取音频焦点，请稍后重试');
-        }
-      } catch (error) {
-        if (Platform.isAndroid) rethrow;
-        // iOS: activation failure must not block play; mpv reports a device
-        // error separately and the recovery path rebuilds the player.
-        AppLog.instance.write(
-          AppLogLevel.warning,
-          'audio',
-          'Audio session activation failed on iOS',
-          error: error,
-        );
+      final granted = await session.setActive(true);
+      if (!granted) {
+        await player.pause();
+        throw StateError('无法获取音频焦点，请稍后重试');
       }
       if (!_canPlay(intent)) return;
     }
@@ -627,41 +631,6 @@ class MediaKitAudioDriver implements AudioDriver {
           await _releaseFocus();
           _epoch = epoch;
           if (localUri.scheme == 'http') {
-            // Diagnostic: prove whether Dart can reach the loopback listener
-            // before mpv connects. Root path returns 404 without upstream I/O.
-            try {
-              final probeClient = HttpClient();
-              probeClient.connectionTimeout = const Duration(seconds: 2);
-              final probeRequest = await probeClient.openUrl(
-                'HEAD',
-                Uri(
-                  scheme: 'http',
-                  host: localUri.host,
-                  port: localUri.port,
-                  path: '/',
-                ),
-              );
-              final probeResponse =
-                  await probeRequest.close().timeout(const Duration(seconds: 2));
-              final status = probeResponse.statusCode;
-              await probeResponse.drain<void>().timeout(const Duration(seconds: 2));
-              probeClient.close(force: true);
-              AppLog.instance.write(
-                AppLogLevel.warning,
-                'audio',
-                'Loopback probe before mpv open',
-                data: {'uri': localUri.toString(), 'status': status},
-              );
-            } catch (error, stack) {
-              AppLog.instance.write(
-                AppLogLevel.error,
-                'audio',
-                'Loopback probe before mpv open failed',
-                data: {'uri': localUri.toString()},
-                error: error,
-                stackTrace: stack,
-              );
-            }
             // The local cache owns upstream timeouts/retries. mpv's default
             // five-second timeout must not abort buffering before it finishes.
             await (player.platform as NativePlayer).setProperty(
