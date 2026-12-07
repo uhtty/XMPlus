@@ -16,6 +16,51 @@ import 'app_log.dart';
 import 'http_log_attempt.dart';
 import 'network_retry.dart';
 
+/// Returns true only for addresses that can never be a public catalogue
+/// origin: loopback/unspecified, IPv4-mapped private space, NAT64 prefixes,
+/// unique-local, link-local and multicast IPv6. Carrier NAT64 (64:ff9b::/96)
+/// and global unicast must pass — iOS cellular commonly resolves AAAA records
+/// through NAT64, which the previous global-unicast-only test rejected.
+bool _isNonPublicIpv6(List<int> b) {
+  bool isZero(int start, int end) {
+    for (var i = start; i < end; i++) {
+      if (b[i] != 0) return false;
+    }
+    return true;
+  }
+
+  // :: (unspecified) and ::1 (loopback).
+  if (isZero(0, 15) && (b[15] == 0 || b[15] == 1)) return true;
+  // IPv4-mapped ::ffff:0:0/96 — apply the IPv4 rules to the embedded address.
+  if (isZero(0, 10) && b[10] == 0xff && b[11] == 0xff) {
+    final v4 = b.sublist(12);
+    return v4[0] == 0 ||
+        v4[0] == 10 ||
+        v4[0] == 127 ||
+        v4[0] >= 224 ||
+        (v4[0] == 169 && v4[1] == 254) ||
+        (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
+        (v4[0] == 192 &&
+            (v4[1] == 168 ||
+                (v4[1] == 0 && (v4[2] == 0 || v4[2] == 2)))) ||
+        (v4[0] == 198 &&
+            (v4[1] == 18 ||
+                v4[1] == 19 ||
+                (v4[1] == 51 && v4[2] == 100))) ||
+        (v4[0] == 203 && v4[1] == 0 && v4[2] == 113) ||
+        (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127);
+  }
+  // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48.
+  if (b[0] == 0x64 && b[1] == 0xff && b[2] == 0x9b && b[3] <= 1) return true;
+  // Unique-local fc00::/7.
+  if ((b[0] & 0xfe) == 0xfc) return true;
+  // Link-local fe80::/10.
+  if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;
+  // Multicast ff00::/8.
+  if (b[0] == 0xff) return true;
+  return false;
+}
+
 /// Public catalogue observations only; never playback or download authority.
 class CachedAlbum {
   CachedAlbum({
@@ -933,7 +978,7 @@ class AlbumCache extends ChangeNotifier {
                 (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113) ||
                 (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
           }
-          return (bytes[0] & 0xe0) != 0x20;
+          return _isNonPublicIpv6(bytes);
         }))
       throw const FormatException('Non-public cover URL');
     return addresses;
