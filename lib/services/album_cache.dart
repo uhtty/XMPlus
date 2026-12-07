@@ -954,6 +954,19 @@ class AlbumCache extends ChangeNotifier {
       throw const FormatException('Invalid cover URL');
     final addresses = await InternetAddress.lookup(uri.host)
         .timeout(const Duration(seconds: 10));
+    AppLog.instance.write(
+      AppLogLevel.info,
+      'album_cache',
+      'Cover address lookup',
+      data: {
+        'host': uri.host,
+        'count': addresses.length,
+        'addresses': [
+          for (final address in addresses)
+            '${address.type.name}:${address.address}',
+        ],
+      },
+    );
     if (addresses.isEmpty ||
         addresses.any((address) {
           AppLog.instance.trace(
