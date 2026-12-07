@@ -1463,8 +1463,9 @@ class MediaProcessor {
                     (bytes[1] == 168 ||
                         (bytes[1] == 0 && (bytes[2] == 0 || bytes[2] == 2)))) ||
                 (bytes[0] == 198 &&
-                    (bytes[1] == 18 ||
-                        bytes[1] == 19 ||
+                    // 198.18.0.0/15 fake-ip range from local VPN/proxy tools
+                    // routes through the OS tunnel; not a rejection case.
+                    (bytes[1] == 19 ||
                         (bytes[1] == 51 && bytes[2] == 100))) ||
                 (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113) ||
                 (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
