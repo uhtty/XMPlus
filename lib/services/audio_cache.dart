@@ -1770,12 +1770,13 @@ class AudioProxy {
     try {
       final client = HttpClient();
       client.connectionTimeout = const Duration(seconds: 3);
-      final probe = await client.openUrl(
+      final request = await client.openUrl(
         'GET',
         Uri(scheme: 'http', host: '127.0.0.1', port: port, path: '/$token/selftest'),
       );
-      final status = probe.statusCode;
-      await probe.drain<void>().timeout(const Duration(seconds: 3));
+      final response = await request.close().timeout(const Duration(seconds: 3));
+      final status = response.statusCode;
+      await response.drain<void>().timeout(const Duration(seconds: 3));
       client.close(force: true);
       AppLog.instance.write(
         AppLogLevel.info,
