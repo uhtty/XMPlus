@@ -1,4 +1,4 @@
-name: Build unsigned iOS IPA
+PLACEHOLDER_DELETE_MEname: Build unsigned iOS IPA
 
 on:
   push:
@@ -58,7 +58,7 @@ jobs:
 
       - name: Generate app icon set
         run: |
-          pip3 install --quiet Pillow
+          pip3 install --quiet --break-system-packages Pillow
           python3 tool/make_ios_icons.py assets/branding/xmplus.png
 
       - name: Build iOS (unsigned)
