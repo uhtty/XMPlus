@@ -84,6 +84,10 @@ class MediaKitAudioDriver implements AudioDriver {
   bool _opening = false;
   bool _closed = false;
   AudioSession? _session;
+  String? _lastResource;
+  int? _lastEpoch;
+  double? _lastStartPosition;
+  bool _deviceRecovering = false;
   Future<void> _commands = Future<void>.value();
   late final _closeSteps = CloseSequence([
     () async {
@@ -217,6 +221,16 @@ class MediaKitAudioDriver implements AudioDriver {
       "lib/services/audio_driver.dart::MediaKitAudioDriver._streamError",
     );
 
+    final message = error.toString();
+    if (!_deviceRecovering &&
+        _lastResource != null &&
+        (message.contains('audio device') ||
+            message.contains('open/initialize'))) {
+      // The audio unit died (typically after iOS suspension). Rebuild the
+      // player and reopen the last source instead of leaving a dead device.
+      unawaited(_recoverAudioDevice(error, stack));
+      return;
+    }
     AppLog.instance.write(
       AppLogLevel.error,
       'audio',
@@ -232,6 +246,91 @@ class MediaKitAudioDriver implements AudioDriver {
       stackTrace: stack,
       failureRecorded: true,
     );
+  }
+
+  /// Rebuilds the native player after an audio-device failure and reopens the
+  /// last source, so resuming from iOS suspension recovers without manual
+  /// retry. Errors inside recovery surface through the normal path.
+  Future<void> _recoverAudioDevice(Object cause, StackTrace? stack) async {
+    _deviceRecovering = true;
+    try {
+      AppLog.instance.write(
+        AppLogLevel.warning,
+        'audio',
+        'Recovering audio device after failure',
+        data: {'resource': _lastResource},
+        error: cause,
+        stackTrace: stack,
+      );
+      final resource = _lastResource!;
+      final epoch = (_lastEpoch ?? _epoch) + 1;
+      final position = _player?.state.position.inMicroseconds != null
+          ? _player!.state.position.inMicroseconds / 1000000.0
+          : (_lastStartPosition ?? 0);
+      final wasPlaying = _playRequested;
+      final dead = _player;
+      _player = null;
+      if (dead != null) {
+        for (final subscription in _subscriptions) {
+          await subscription.cancel();
+        }
+        _subscriptions.clear();
+        try {
+          await dead.dispose();
+        } catch (_) {
+          // Disposal of a broken native player is best-effort.
+        }
+      }
+      _closed = false;
+      _opening = true;
+      try {
+        final player = _create();
+        try {
+          await (player.platform as NativePlayer).setProperty(
+            'network-timeout',
+            '0',
+          );
+        } catch (_) {
+          // Property set is best-effort; open() re-applies it for http.
+        }
+        await player.open(
+          Media(resource, start: Duration(microseconds: (position * 1000000).round())),
+          play: false,
+        );
+        await player.setPitch(1.0);
+      } finally {
+        _opening = false;
+        _epoch = epoch;
+      }
+      if (wasPlaying) {
+        final intent = ++_intent;
+        _playRequested = true;
+        await _play(intent);
+      }
+      AppLog.instance.write(
+        AppLogLevel.warning,
+        'audio',
+        'Audio device recovery finished',
+        data: {'epoch': _epoch, 'playing': wasPlaying},
+      );
+    } catch (error, stack) {
+      AppLog.instance.write(
+        AppLogLevel.error,
+        'audio',
+        'Audio device recovery failed',
+        error: error,
+        stackTrace: stack,
+        promptUser: true,
+      );
+      _emit(
+        error: '音频播放失败，请重试',
+        failure: error,
+        stackTrace: stack,
+        failureRecorded: true,
+      );
+    } finally {
+      _deviceRecovering = false;
+    }
   }
 
   Future<void> _perform(
@@ -451,13 +550,28 @@ class MediaKitAudioDriver implements AudioDriver {
 
     final player = _player;
     if (player == null || !_canPlay(intent)) return;
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
+      // iOS suspension deactivates the AVAudioSession; mpv's audiounit output
+      // then fails with "Could not open/initialize audio device". Reactivate
+      // before play so a resume from background can produce sound again.
       final session = await _audioSession();
       if (!_canPlay(intent)) return;
-      final granted = await session.setActive(true);
-      if (!granted) {
-        await player.pause();
-        throw StateError('无法获取音频焦点，请稍后重试');
+      try {
+        final granted = await session.setActive(true);
+        if (!granted && Platform.isAndroid) {
+          await player.pause();
+          throw StateError('无法获取音频焦点，请稍后重试');
+        }
+      } catch (error) {
+        if (Platform.isAndroid) rethrow;
+        // iOS: activation failure must not block play; mpv reports a device
+        // error separately and the recovery path rebuilds the player.
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'audio',
+          'Audio session activation failed on iOS',
+          error: error,
+        );
       }
       if (!_canPlay(intent)) return;
     }
@@ -496,6 +610,9 @@ class MediaKitAudioDriver implements AudioDriver {
     final resource = localUri.scheme == 'file'
         ? localUri.toFilePath(windows: Platform.isWindows)
         : localUri.toString();
+    _lastResource = resource;
+    _lastEpoch = epoch;
+    _lastStartPosition = startPosition;
     _cancelResume();
     await _run(
       () async {
